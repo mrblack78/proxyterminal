@@ -326,6 +326,11 @@ strict_run() {   # dziala jako root
   local HOSTIP="10.231.$o.1" NSIP="10.231.$o.2"
   WORK=$(mktemp -d /tmp/proxyterminal-strict.XXXXXX); chmod 755 "$WORK"
   MS_PID="" TUN_PID=""
+  # losowe dane logowania do microsocks - zeby nikt inny (inni uzytkownicy, siec LAN)
+  # nie mogl korzystac z tego lokalnego SOCKS-a i Twojego lancucha proxy
+  local SOCKS_USER SOCKS_PASS
+  SOCKS_USER="pt$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  SOCKS_PASS="$(head -c24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 
   strict_cleanup() {
     set +e
@@ -362,7 +367,8 @@ strict_run() {   # dziala jako root
   : >"$WORK/proxychains.log"; chmod 644 "$WORK/proxychains.log"
   "$SETPRIV_BIN" --reuid="$(id -u "$U")" --regid="$(id -g "$U")" --init-groups \
     env LD_PRELOAD="$LIB" PROXYCHAINS_CONF_FILE="$CONF" \
-    "$MICROSOCKS_BIN" -i "$HOSTIP" -p "$PORT" >>"$WORK/proxychains.log" 2>&1 &
+    "$MICROSOCKS_BIN" -i "$HOSTIP" -p "$PORT" -u "$SOCKS_USER" -P "$SOCKS_PASS" \
+    >>"$WORK/proxychains.log" 2>&1 &
   MS_PID=$!
   for n in $(seq 50); do
     "$SS_BIN" -ltn | grep -q "$HOSTIP:$PORT" && break
@@ -371,8 +377,9 @@ strict_run() {   # dziala jako root
   done
 
   echo "[*] Uruchamiam $TUN_KIND w namespace"
-  : >"$WORK/tun.log"; chmod 644 "$WORK/tun.log"
+  : >"$WORK/tun.log"; chmod 600 "$WORK/tun.log"
   if [[ "$TUN_KIND" == hev ]]; then
+    ( umask 077; : >"$WORK/hev.yml" )      # plik z haslem tylko dla roota
     cat >"$WORK/hev.yml" <<EOY
 tunnel:
   name: $TUN
@@ -381,14 +388,22 @@ tunnel:
 socks5:
   port: $PORT
   address: $HOSTIP
+  username: '$SOCKS_USER'
+  password: '$SOCKS_PASS'
   udp: 'udp'
 misc:
   log-level: warn
 EOY
     "$IP_BIN" netns exec "$NS" "$TUN_BIN" "$WORK/hev.yml" >>"$WORK/tun.log" 2>&1 &
   else
-    "$IP_BIN" netns exec "$NS" "$TUN_BIN" -device "tun://$TUN" \
-      -proxy "socks5://$HOSTIP:$PORT" -loglevel warning >>"$WORK/tun.log" 2>&1 &
+    # konfiguracja w pliku (tylko root), a nie w argumentach - haslo nie jest widoczne w `ps`
+    ( umask 077; cat >"$WORK/tun2socks.yml" <<EOY
+device: tun://$TUN
+proxy: socks5://$SOCKS_USER:$SOCKS_PASS@$HOSTIP:$PORT
+loglevel: warning
+EOY
+    )
+    "$IP_BIN" netns exec "$NS" "$TUN_BIN" --config "$WORK/tun2socks.yml" >>"$WORK/tun.log" 2>&1 &
   fi
   TUN_PID=$!
   for n in $(seq 50); do
