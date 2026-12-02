@@ -24,6 +24,7 @@ or an SSH tunnel.
 ./proxyterminal.sh -c "curl ifconfig.me"    # single command
 ./proxyterminal.sh --strict                 # full TCP capture (sudo)
 ./proxyterminal.sh --ssh user@vps           # via an SSH tunnel
+./proxyterminal.sh --ssh user@vps --ssh-port 2222   # SSH server on a non-standard port
 ./proxyterminal.sh --ssh-tun root@vps       # VPN via ssh -w (see SSH-TUN.md)
 ./proxyterminal.sh --check-deps             # check dependencies
 ./proxyterminal.sh -h

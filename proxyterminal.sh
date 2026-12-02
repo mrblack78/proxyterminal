@@ -3,8 +3,8 @@
 # sends its network traffic through a proxy (proxychains4 / SSH tunnel).
 #
 # Usage:
-#   proxyterminal.sh [-f file.conf] [-q] [-c "command"] [--strict] [--ssh TARGET [--ssh-chain]]
-#   proxyterminal.sh --ssh-tun TARGET [--ssh-tun-remote N]
+#   proxyterminal.sh [-f file.conf] [-q] [-c "command"] [--strict] [--ssh TARGET [--ssh-chain] [--ssh-port N]]
+#   proxyterminal.sh --ssh-tun TARGET [--ssh-port N] [--ssh-tun-remote N]
 #   proxyterminal.sh --check-deps
 #
 #   -f              proxychains config file (default lookup same as proxychains4:
@@ -15,7 +15,8 @@
 #   --strict        namespace + tun2socks: TCP from EVERY program (incl. Go) via proxy (sudo)
 #   --ssh TARGET    `ssh -D` tunnel (SOCKS5) as the proxy; TARGET = user@host (works with --strict)
 #   --ssh-chain     with --ssh: SSH tunnel as the FIRST hop before the chain from the .conf file
-#   --ssh-opts STR  extra ssh options, e.g. "-p 2222 -i ~/.ssh/key"
+#   --ssh-port N    SSH server port for --ssh / --ssh-tun (default: 22 or ~/.ssh/config)
+#   --ssh-opts STR  extra ssh options, e.g. "-i ~/.ssh/key -o ConnectTimeout=10"
 #   --ssh-tun TARGET  layer-3 VPN via `ssh -w` in a separate namespace: TCP+UDP+ICMP (sudo;
 #                   server side needs root/PermitTunnel - see SSH-TUN.md)
 #   --ssh-tun-remote N  tunN device number on the server (default 0)
@@ -26,7 +27,7 @@
 set -euo pipefail
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
-CONF="" QUIET=0 CMD=""
+CONF="" QUIET=0 CMD="" SSH_PORT=""
 STRICT=0 STRICT_ROOT=0 CHECK_ONLY=0
 SSH_TARGET="" SSH_CHAIN=0 SSH_OPTS_STR="${PT_SSH_OPTS:-}"
 SSHTUN_TARGET="" SSHTUN_ROOT=0 SSHTUN_REMOTE="${PT_TUN_REMOTE_N:-0}"
@@ -41,6 +42,7 @@ while (( $# )); do
     --ssh)             SSH_TARGET="${2:?--ssh requires a user@host target}"; shift ;;
     --ssh-chain)       SSH_CHAIN=1 ;;
     --ssh-opts)        SSH_OPTS_STR="${2:?--ssh-opts requires a value}"; shift ;;
+    --ssh-port)        SSH_PORT="${2:?--ssh-port requires a port number}"; shift ;;
     --ssh-tun)         SSHTUN_TARGET="${2:?--ssh-tun requires a user@host target}"; shift ;;
     --ssh-tun-root)    SSHTUN_TARGET="${2:?}"; SSHTUN_ROOT=1; shift ;;   # internal
     --ssh-tun-remote)  SSHTUN_REMOTE="${2:?}"; shift ;;
@@ -56,10 +58,20 @@ while getopts ":f:qc:h" opt; do
     f) CONF="$OPTARG" ;;
     q) QUIET=1 ;;
     c) CMD="$OPTARG" ;;
-    h) sed -n '2,25p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    h) sed -n '2,26p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option. Use -h." >&2; exit 1 ;;
   esac
 done
+if [[ -n "$SSH_PORT" ]]; then
+  if ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
+    echo "[!] --ssh-port must be a number between 1 and 65535" >&2; exit 1
+  fi
+  if [[ -z "$SSH_TARGET" && -z "$SSHTUN_TARGET" ]]; then
+    echo "[!] --ssh-port requires --ssh or --ssh-tun" >&2; exit 1
+  fi
+  # prepended to the ssh options (also carried through the sudo re-exec via PT_SSH_OPTS)
+  SSH_OPTS_STR="-p $SSH_PORT${SSH_OPTS_STR:+ $SSH_OPTS_STR}"
+fi
 read -r -a SSH_OPTS <<<"$SSH_OPTS_STR" || true
 
 if [[ -n "$SSHTUN_TARGET" && ( $STRICT -eq 1 || -n "$SSH_TARGET" ) ]]; then

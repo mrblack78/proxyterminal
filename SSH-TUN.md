@@ -223,7 +223,8 @@ Important:
 ```bash
 ./proxyterminal.sh --ssh-tun user@server                    # tun0 on the server
 ./proxyterminal.sh --ssh-tun root@server --ssh-tun-remote 1 # tun1 on the server
-./proxyterminal.sh --ssh-tun user@server --ssh-opts "-p 2222 -i ~/.ssh/vps"
+./proxyterminal.sh --ssh-tun user@server --ssh-port 2222             # sshd on port 2222
+./proxyterminal.sh --ssh-tun user@server --ssh-port 2222 --ssh-opts "-i ~/.ssh/vps"
 PT_DNS=9.9.9.9 ./proxyterminal.sh --ssh-tun user@server
 ```
 
