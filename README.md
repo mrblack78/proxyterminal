@@ -47,3 +47,7 @@ W terminalu: `proxy-status`, `proxy-ip`, `proxy-help` (oraz `proxy-sudo`, `nopro
 - Tryby bez namespace nie blokują wycieków – to wygoda, nie gwarancja anonimowości.
 
 Konfiguracja serwera i ręczne ustawienie routingu dla `ssh -w`: [SSH-TUN.md](SSH-TUN.md).
+
+## Licencja
+
+[MIT](LICENSE)
