@@ -1,53 +1,53 @@
 # proxyterminal
 
-Interaktywna powłoka bash dla Kali Linux, w której **cały ruch sieciowy każdej uruchomionej
-komendy** idzie przez proxy – z użyciem pliku konfiguracyjnego proxychains4
-(`/etc/proxychains4.conf`) albo tunelu SSH.
+An interactive bash shell for Kali Linux in which **all network traffic of every command you run**
+goes through a proxy – using the proxychains4 configuration file (`/etc/proxychains4.conf`)
+or an SSH tunnel.
 
-## Tryby
+## Modes
 
-| Tryb | Jak działa | Co przechodzi przez proxy | Root |
+| Mode | How it works | What goes through the proxy | Root |
 |---|---|---|---|
-| domyślny | `LD_PRELOAD` libproxychains dla powłoki i wszystkich procesów potomnych | TCP + DNS programów dynamicznie linkowanych (statyczne binarki Go są wykrywane i ostrzegane) | nie |
-| `--strict` | network namespace + `tun2socks` → `microsocks` uruchomiony pod proxychains | TCP z **każdego** programu, także Go (nuclei, httpx, ffuf…) | tak |
-| `--ssh user@host` | `ssh -D` (SOCKS5) jako proxy, łączy się z trybem domyślnym i `--strict`; `--ssh-chain` = SSH jako pierwsze ogniwo łańcucha | jw. | nie* |
-| `--ssh-tun user@host` | VPN warstwy 3 przez `ssh -w` w osobnym namespace | TCP, UDP, ICMP – wszystko | tak (+ root na serwerze) |
+| default | `LD_PRELOAD` of libproxychains for the shell and all its child processes | TCP + DNS of dynamically linked programs (static Go binaries are detected and you get a warning) | no |
+| `--strict` | network namespace + `tun2socks` → `microsocks` running under proxychains | TCP from **every** program, including Go tools (nuclei, httpx, ffuf…) | yes |
+| `--ssh user@host` | `ssh -D` (SOCKS5) as the proxy; combines with the default mode and `--strict`; `--ssh-chain` = SSH as the first hop of the chain | same as above | no* |
+| `--ssh-tun user@host` | layer-3 VPN via `ssh -w` in a separate namespace | TCP, UDP, ICMP – everything | yes (+ root on the server) |
 
-\* poza połączeniem z `--strict`
+\* except when combined with `--strict`
 
-## Użycie
+## Usage
 
 ```bash
-./proxyterminal.sh                          # terminal przez proxychains
-./proxyterminal.sh -q                       # bez logów proxychains
-./proxyterminal.sh -f moj.conf              # inny plik konfiguracyjny
-./proxyterminal.sh -c "curl ifconfig.me"    # pojedyncza komenda
-./proxyterminal.sh --strict                 # pełne przechwytywanie TCP (sudo)
-./proxyterminal.sh --ssh user@vps           # przez tunel SSH
-./proxyterminal.sh --ssh-tun root@vps       # VPN przez ssh -w (patrz SSH-TUN.md)
-./proxyterminal.sh --check-deps             # sprawdź zależności
+./proxyterminal.sh                          # terminal via proxychains
+./proxyterminal.sh -q                       # no proxychains logs
+./proxyterminal.sh -f my.conf               # different config file
+./proxyterminal.sh -c "curl ifconfig.me"    # single command
+./proxyterminal.sh --strict                 # full TCP capture (sudo)
+./proxyterminal.sh --ssh user@vps           # via an SSH tunnel
+./proxyterminal.sh --ssh-tun root@vps       # VPN via ssh -w (see SSH-TUN.md)
+./proxyterminal.sh --check-deps             # check dependencies
 ./proxyterminal.sh -h
 ```
 
-W terminalu: `proxy-status`, `proxy-ip`, `proxy-help` (oraz `proxy-sudo`, `noproxy`, `proxy-log`, `proxy-check` zależnie od trybu).
+Inside the terminal: `proxy-status`, `proxy-ip`, `proxy-help` (plus `proxy-sudo`, `noproxy`, `proxy-log`, `proxy-check` depending on the mode).
 
-## Zależności
+## Dependencies
 
-- zawsze: `proxychains4`
+- always: `proxychains4`
 - `--strict`: `microsocks` (`sudo apt install microsocks`), `tun2socks`
-  (`go install github.com/xjasonlyu/tun2socks/v2@latest`) lub `hev-socks5-tunnel`, `iproute2`, `util-linux`
+  (`go install github.com/xjasonlyu/tun2socks/v2@latest`) or `hev-socks5-tunnel`, `iproute2`, `util-linux`
 - `--ssh` / `--ssh-tun`: `openssh-client`
 
-`--check-deps` wypisze brakujące elementy i polecenia instalacji.
+`--check-deps` lists missing components together with the commands to install them.
 
-## Ograniczenia
+## Limitations
 
-- Proxy SOCKS/proxychains przenoszą tylko TCP: `ping`, `traceroute`, `nmap -sS/-sU/-O` nie idą przez proxy
-  (dla nmap używaj `nmap -sT -Pn -n`). Wyjątek: `--ssh-tun`.
-- Tryby bez namespace nie blokują wycieków – to wygoda, nie gwarancja anonimowości.
+- SOCKS proxies / proxychains carry TCP only: `ping`, `traceroute`, `nmap -sS/-sU/-O` do not go through the proxy
+  (for nmap use `nmap -sT -Pn -n`). Exception: `--ssh-tun`.
+- The modes do not block leaks – this is a convenience tool, not an anonymity guarantee.
 
-Konfiguracja serwera i ręczne ustawienie routingu dla `ssh -w`: [SSH-TUN.md](SSH-TUN.md).
+Server setup and manual routing configuration for `ssh -w`: [SSH-TUN.md](SSH-TUN.md).
 
-## Licencja
+## License
 
 [MIT](LICENSE)

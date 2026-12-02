@@ -1,70 +1,132 @@
-# Terminal przez `ssh -w` (VPN warstwy 3) – instrukcja
+# Terminal via `ssh -w` (layer-3 VPN) – guide
 
-`ssh -w` tworzy po obu stronach połączenia urządzenie `tunN` i przesyła przez SSH
-**surowe pakiety IP**. Dzięki temu przez tunel idzie wszystko: TCP, UDP, ICMP,
-`nmap -sS`/`-sU`/`-O`, DNS po UDP – w przeciwieństwie do `ssh -D` / proxychains,
-które obsługują tylko TCP.
+`ssh -w` creates a `tunN` device on both ends of the connection and carries
+**raw IP packets** over SSH. As a result everything goes through the tunnel: TCP, UDP, ICMP,
+`nmap -sS`/`-sU`/`-O`, DNS over UDP – unlike `ssh -D` / proxychains,
+which only handle TCP.
 
-Koszt: po stronie **serwera** potrzebny jest root (konfiguracja sshd, adres na tun,
-przekazywanie pakietów i NAT). Po stronie **klienta** – sudo (tun + routing).
+The cost: the **server** side requires root (sshd configuration, tun address,
+packet forwarding and NAT). The **client** side requires sudo (tun + routing).
 
-Przykładowe adresy używane niżej (można zmienić zmiennymi `PT_TUN_LOCAL` / `PT_TUN_PEER`):
+Example addresses used below (can be changed with the `PT_TUN_LOCAL` / `PT_TUN_PEER` variables):
 
-| Strona  | Urządzenie | Adres       |
-|---------|------------|-------------|
-| klient  | `tun10`    | `10.99.0.2` |
-| serwer  | `tun0`     | `10.99.0.1` |
+| Side    | Device  | Address     |
+|---------|---------|-------------|
+| client  | `tun10` | `10.99.0.2` |
+| server  | `tun0`  | `10.99.0.1` |
+
+### Where the tun devices live
+
+```
+   Kali (client)                                   Server
+┌──────────────────────┐      SSH connection  ┌──────────────────────┐
+│ namespace ptXXXX     │ ═══════════════════> │                      │
+│   tun10  10.99.0.2   │ <══ IP packets ════> │  tun0  10.99.0.1     │──> internet (NAT)
+└──────────────────────┘                      └──────────────────────┘
+  created by the SCRIPT automatically            created by YOU (as root)
+```
+
+- **Server – `tun0`:** you create it once, as root, in the server's main network namespace,
+  owned by the user you log in with (section 1.2).
+- **Client – `tun10`:** `proxyterminal.sh --ssh-tun` creates it, attaches ssh to it,
+  moves it into a private namespace and removes it on `exit`. Nothing to do by hand.
+- The numbers in `ssh -w 10:0` are **local : remote** device numbers. `--ssh-tun-remote N`
+  must match the `tunN` you created on the server.
 
 ---
 
-## 1. Serwer (jednorazowo, jako root)
+## 1. Server (one-time, as root)
 
-### 1.1. Zezwól na tunele w sshd
+### 1.0. Prerequisites
+
+**TUN support.** Check that the kernel/virtualization allows tun devices:
+
+```bash
+ls -l /dev/net/tun                              # must exist (crw-rw-rw- ... 10, 200)
+modprobe tun 2>/dev/null; ip tuntap add dev tuntest mode tun && ip tuntap del dev tuntest mode tun && echo TUN_OK
+```
+
+If this fails on a VPS based on **OpenVZ / LXC / Virtuozzo**, TUN is disabled by the provider –
+enable "TUN/TAP" in the VPS control panel or ask support. KVM / Xen / dedicated servers
+normally support it out of the box. Without TUN, `--ssh-tun` cannot work (use `--ssh` instead).
+
+**Key-based login.** `PermitRootLogin prohibit-password` (below) forbids root logins with a
+password, so install your key **first** (from the client):
+
+```bash
+ssh-keygen -t ed25519            # if you do not have a key yet
+ssh-copy-id root@server          # or user@server
+ssh root@server true             # must log in without a password prompt
+```
+
+### 1.1. Allow tunnels in sshd
 
 `/etc/ssh/sshd_config`:
 
 ```
 PermitTunnel point-to-point
-# tylko jesli logujesz sie jako root:
+# only if you log in as root:
 PermitRootLogin prohibit-password
 ```
 
+Validate the config **before** restarting – a broken file can lock you out:
+
 ```bash
-systemctl restart ssh        # (lub sshd)
+sshd -t && systemctl restart ssh        # RHEL/Alma/Rocky: systemctl restart sshd
 ```
 
-### 1.2. Utwórz trwałe urządzenie tun z gotowym adresem
+Keep your current SSH session open while doing this and test logging in from a second one.
 
-Trwałe urządzenie (`ip tuntap add`) **zachowuje adres i stan UP** między połączeniami –
-ssh tylko się do niego podłącza. Dzięki temu nie trzeba nic robić na serwerze przy
-każdym połączeniu, a do tunelu może się podłączyć zwykły użytkownik (nie root).
+Check that nothing overrides the setting – `DisableForwarding yes` (global or inside a `Match`
+block) disables tunnels even when `PermitTunnel` is set, and a `Match User/Group` block may set
+`PermitTunnel no` for your account. The effective values for your user:
 
 ```bash
-USER_SSH=user          # uzytkownik, ktory bedzie sie laczyl (lub root)
+sshd -T -C user=root,host=client,addr=127.0.0.1 | grep -Ei 'permittunnel|disableforwarding'
+# expected: permittunnel point-to-point (or yes), disableforwarding no
+```
+
+### 1.2. Create a persistent tun device with its address
+
+A persistent device (`ip tuntap add`) **keeps its address and UP state between connections** –
+ssh just attaches to it. This means nothing has to be done on the server for each connection,
+and a regular user (not only root) can attach to the tunnel.
+
+```bash
+USER_SSH=user             # the user that will connect (or root)
 ip tuntap add dev tun0 mode tun user "$USER_SSH"
 ip addr add 10.99.0.1 peer 10.99.0.2 dev tun0
 ip link set tun0 up
 ```
 
-### 1.3. Przekazywanie pakietów i NAT (wyjście klienta do internetu przez serwer)
+`user "$USER_SSH"` must be the account you log in with – ssh opens the device with that user's
+permissions. If `tun0` is already taken (e.g. by OpenVPN), create `tun1` and connect with
+`--ssh-tun-remote 1`.
+
+### 1.3. Packet forwarding and NAT (client reaches the internet via the server)
 
 ```bash
 sysctl -w net.ipv4.ip_forward=1
-WAN=$(ip route get 1.1.1.1 | grep -oP 'dev \K\S+')     # np. eth0 / ens3
+WAN=$(ip route get 1.1.1.1 | grep -oP 'dev \K\S+')     # e.g. eth0 / ens3
 
 # iptables:
 iptables -t nat -A POSTROUTING -s 10.99.0.2/32 -o "$WAN" -j MASQUERADE
-# jesli FORWARD ma polityke DROP (np. Docker/ufw), dodatkowo:
+# if the FORWARD chain has a DROP policy (e.g. Docker/ufw), also:
 iptables -A FORWARD -i tun0 -o "$WAN" -j ACCEPT
 iptables -A FORWARD -i "$WAN" -o tun0 -m state --state RELATED,ESTABLISHED -j ACCEPT
 
-# albo nftables:
+# or nftables:
 nft add table ip ptnat
 nft 'add chain ip ptnat post { type nat hook postrouting priority 100 ; }'
 nft add rule ip ptnat post ip saddr 10.99.0.2 oifname "$WAN" masquerade
+
+# or firewalld (common on RHEL/Alma/Rocky):
+firewall-cmd --permanent --zone=trusted --add-interface=tun0
+firewall-cmd --permanent --add-masquerade
+firewall-cmd --reload
 ```
 
-### 1.4. (Opcjonalnie) trwałość po restarcie serwera
+### 1.4. (Optional) persistence across server reboots
 
 `/etc/sysctl.d/99-ssh-tun.conf`:
 
@@ -76,7 +138,7 @@ net.ipv4.ip_forward=1
 
 ```ini
 [Unit]
-Description=Trwale urzadzenie tun0 dla ssh -w
+Description=Persistent tun0 device for ssh -w
 After=network-online.target
 Wants=network-online.target
 
@@ -88,7 +150,11 @@ ExecStart=/bin/sh -c 'ip tuntap add dev tun0 mode tun user $USER_SSH; \
   ip addr add 10.99.0.1 peer 10.99.0.2 dev tun0; ip link set tun0 up; \
   WAN=$(ip route get 1.1.1.1 | grep -oP "dev \\K\\S+"); \
   iptables -t nat -C POSTROUTING -s 10.99.0.2/32 -o $WAN -j MASQUERADE 2>/dev/null || \
-  iptables -t nat -A POSTROUTING -s 10.99.0.2/32 -o $WAN -j MASQUERADE'
+  iptables -t nat -A POSTROUTING -s 10.99.0.2/32 -o $WAN -j MASQUERADE; \
+  iptables -C FORWARD -i tun0 -o $WAN -j ACCEPT 2>/dev/null || \
+  iptables -I FORWARD -i tun0 -o $WAN -j ACCEPT; \
+  iptables -C FORWARD -i $WAN -o tun0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+  iptables -I FORWARD -i $WAN -o tun0 -m state --state RELATED,ESTABLISHED -j ACCEPT'
 ExecStop=/sbin/ip tuntap del dev tun0 mode tun
 
 [Install]
@@ -99,116 +165,130 @@ WantedBy=multi-user.target
 systemctl daemon-reload && systemctl enable --now ssh-tun0
 ```
 
----
+The unit uses iptables. If the server uses **firewalld**, its `--permanent` rules from 1.3 already
+survive reboots – remove the iptables lines from `ExecStart` and keep only the `ip ...` commands.
+With **nftables**, rules added by hand are lost on reboot – put them into `/etc/nftables.conf`
+(and `systemctl enable nftables`).
 
-## 2. Klient – automatycznie (`proxyterminal.sh --ssh-tun`)
+### 1.5. Verify on the server
 
 ```bash
-./proxyterminal.sh --ssh-tun user@serwer                 # tun0 na serwerze
-./proxyterminal.sh --ssh-tun root@serwer --ssh-tun-remote 1 # tun1 na serwerze
-./proxyterminal.sh --ssh-tun user@serwer --ssh-opts "-p 2222 -i ~/.ssh/vps"
-PT_DNS=9.9.9.9 ./proxyterminal.sh --ssh-tun user@serwer
+ip addr show tun0                 # expect: 10.99.0.1 peer 10.99.0.2, state UP
+sysctl net.ipv4.ip_forward        # = 1
+iptables -t nat -S POSTROUTING    # MASQUERADE rule for 10.99.0.2 present
 ```
-
-Co robi skrypt:
-
-1. tworzy namespace `ptPID` i trwałe `tun10` (lub kolejny wolny numer) należące do Ciebie,
-2. uruchamia **jako Ty** (Twoje klucze / ssh-agent) `ssh -f -N -w 10:0 -o Tunnel=point-to-point`
-   w głównym namespace – samo połączenie SSH idzie zwykłą siecią,
-3. czeka, aż ssh podłączy się do `tun10`, i przenosi urządzenie do namespace,
-4. w namespace: `10.99.0.2 peer 10.99.0.1`, `default via 10.99.0.1`, `resolv.conf → PT_DNS`,
-5. sprawdza `ping 10.99.0.1` i `ping 1.1.1.1` (diagnoza konfiguracji serwera),
-6. otwiera powłokę – **cały** ruch IP z niej (i z `sudo` w niej) idzie przez serwer,
-7. po `exit`: zamyka ssh, usuwa tun, namespace i pliki tymczasowe.
-
-W terminalu: `proxy-status`, `proxy-check`, `proxy-ip`, `proxy-help`.
 
 ---
 
-## 3. Klient – ręcznie
+## 2. Client – automatic (`proxyterminal.sh --ssh-tun`)
 
-### 3.1. Wariant A: tylko jeden terminal (namespace) – to samo co robi skrypt
+```bash
+./proxyterminal.sh --ssh-tun user@server                    # tun0 on the server
+./proxyterminal.sh --ssh-tun root@server --ssh-tun-remote 1 # tun1 on the server
+./proxyterminal.sh --ssh-tun user@server --ssh-opts "-p 2222 -i ~/.ssh/vps"
+PT_DNS=9.9.9.9 ./proxyterminal.sh --ssh-tun user@server
+```
+
+What the script does:
+
+1. creates the namespace `ptPID` and a persistent `tun10` (or the next free number) owned by you,
+2. runs **as you** (your keys / ssh-agent) `ssh -f -N -w 10:0 -o Tunnel=point-to-point`
+   in the main namespace – the SSH connection itself uses the regular network,
+3. waits until ssh attaches to `tun10`, then moves the device into the namespace,
+4. inside the namespace: `10.99.0.2 peer 10.99.0.1`, `default via 10.99.0.1`, `resolv.conf → PT_DNS`,
+5. checks `ping 10.99.0.1` and `ping 1.1.1.1` (diagnoses the server configuration),
+6. opens a shell – **all** IP traffic from it (and from `sudo` inside it) goes via the server,
+7. on `exit`: closes ssh, removes the tun device, the namespace and temporary files.
+
+Inside the terminal: `proxy-status`, `proxy-check`, `proxy-ip`, `proxy-help`.
+
+---
+
+## 3. Client – manual setup
+
+### 3.1. Option A: a single terminal only (namespace) – same as the script does
 
 ```bash
 NS=sshvpn
-SERWER=user@serwer
+SERVER=user@server
 
-# namespace + DNS dla niego
+# namespace + its DNS
 sudo ip netns add $NS
 sudo ip -n $NS link set lo up
 sudo mkdir -p /etc/netns/$NS
 echo 'nameserver 1.1.1.1' | sudo tee /etc/netns/$NS/resolv.conf
 
-# trwale tun nalezace do Ciebie -> ssh nie potrzebuje roota
+# persistent tun owned by you -> ssh does not need root
 sudo ip tuntap add dev tun10 mode tun user "$USER"
 
-# tunel (ssh dziala w GLOWNYM namespace, wiec samo polaczenie idzie normalna siecia)
+# tunnel (ssh runs in the MAIN namespace, so the connection itself uses the normal network)
 ssh -f -N -w 10:0 -o Tunnel=point-to-point -o ExitOnForwardFailure=yes \
-    -o ServerAliveInterval=30 -M -S /tmp/sshvpn.ctl $SERWER
+    -o ServerAliveInterval=30 -M -S /tmp/sshvpn.ctl $SERVER
 
-# przeniesienie podlaczonego tun do namespace + adres i routing
+# move the attached tun into the namespace + address and routing
 sudo ip link set tun10 netns $NS
 sudo ip -n $NS addr add 10.99.0.2 peer 10.99.0.1 dev tun10
 sudo ip -n $NS link set tun10 up
 sudo ip -n $NS route add default via 10.99.0.1 dev tun10
 
-# test i powloka jako Ty
+# test and a shell as yourself
 sudo ip netns exec $NS ping -c1 10.99.0.1
 sudo ip netns exec $NS sudo -u "$USER" -i bash
 ```
 
-Sprzątanie:
+Cleanup:
 
 ```bash
-ssh -S /tmp/sshvpn.ctl -O exit $SERWER
+ssh -S /tmp/sshvpn.ctl -O exit $SERVER
 sudo ip netns exec $NS ip tuntap del dev tun10 mode tun
 sudo ip netns del $NS
 sudo rm -rf /etc/netns/$NS
 ```
 
-### 3.2. Wariant B: cały system przez tunel (bez namespace)
+### 3.2. Option B: the whole system via the tunnel (no namespace)
 
-Uwaga: zmienia domyślną trasę **całego** komputera.
+Note: this changes the default route of the **entire** machine.
 
 ```bash
-SERWER_HOST=serwer.example.com
-SERWER_IP=$(getent ahostsv4 $SERWER_HOST | awk '{print $1; exit}')
+SERVER_HOST=server.example.com
+SERVER_IP=$(getent ahostsv4 $SERVER_HOST | awk '{print $1; exit}')
 GW=$(ip route show default | awk '{print $3; exit}')
 DEV=$(ip route show default | awk '{print $5; exit}')
 
 sudo ip tuntap add dev tun10 mode tun user "$USER"
 ssh -f -N -w 10:0 -o Tunnel=point-to-point -o ExitOnForwardFailure=yes \
-    -M -S /tmp/sshvpn.ctl user@$SERWER_HOST
+    -M -S /tmp/sshvpn.ctl user@$SERVER_HOST
 
 sudo ip addr add 10.99.0.2 peer 10.99.0.1 dev tun10
 sudo ip link set tun10 up
 
-# NAJWAZNIEJSZE: trasa do samego serwera SSH przez stara brame,
-# inaczej pakiety tunelu wpadna do tunelu (petla) i polaczenie padnie
-sudo ip route add $SERWER_IP/32 via $GW dev $DEV
+# MOST IMPORTANT: a route to the SSH server itself via the old gateway,
+# otherwise the tunnel's own packets enter the tunnel (loop) and the connection drops
+sudo ip route add $SERVER_IP/32 via $GW dev $DEV
 sudo ip route replace default via 10.99.0.1 dev tun10
 
-# DNS (opcjonalnie): ustaw /etc/resolv.conf na publiczny serwer DNS
+# DNS (optional): point /etc/resolv.conf to a public DNS server
 ```
 
-Przywrócenie:
+Restore:
 
 ```bash
 sudo ip route replace default via $GW dev $DEV
-sudo ip route del $SERWER_IP/32
-ssh -S /tmp/sshvpn.ctl -O exit user@$SERWER_HOST
+sudo ip route del $SERVER_IP/32
+ssh -S /tmp/sshvpn.ctl -O exit user@$SERVER_HOST
 sudo ip tuntap del dev tun10 mode tun
 ```
 
 ---
 
-## 4. Rozwiązywanie problemów
+## 4. Troubleshooting
 
-| Objaw | Przyczyna / rozwiązanie |
+| Symptom | Cause / fix |
 |---|---|
-| `Tunnel forwarding failed` / `channel 0: open failed` | Brak `PermitTunnel` w sshd albo brak uprawnień do `tunN` na serwerze (zwykły użytkownik → utwórz `tun0 ... user <ty>`, pkt 1.2). |
-| ssh nie podłącza się do `tun10` lokalnie | Urządzenie musi być typu `tun` bez `pi` (domyślne w `ip tuntap add`) i należeć do Ciebie. |
-| `ping 10.99.0.1` nie odpowiada | Na serwerze brak adresu / `tun0` jest DOWN (pkt 1.2). Sprawdź `ip addr show tun0` na serwerze. |
-| `ping 10.99.0.1` działa, `ping 1.1.1.1` nie | Brak `ip_forward=1` lub MASQUERADE / FORWARD na serwerze (pkt 1.3). |
-| Działa IP, nie działają nazwy | DNS: sprawdź `cat /etc/resolv.conf` w terminalu (powinien być `PT_DNS`), port 53/UDP na serwerze nie może być blokowany. |
-| Wolne/zrywające się połączenia | TCP-po-TCP: przy stratach pakietów spada wydajność – to cecha `ssh -w`. Zmniejsz MTU: `ip -n <ns> link set tun10 mtu 1300`. |
+| `Tunnel forwarding failed` / `channel 0: open failed` | `PermitTunnel` missing or overridden (`DisableForwarding`, `Match` block – section 1.1), no permission to `tunN` on the server (regular user → create `tun0 ... user <you>`, section 1.2), or no TUN support on the VPS (section 1.0). |
+| `Permission denied (publickey)` as root | `PermitRootLogin prohibit-password` requires a key – install it with `ssh-copy-id` first (section 1.0). |
+| ssh does not attach to the local `tun10` | The device must be of type `tun` without `pi` (the default for `ip tuntap add`) and owned by you. |
+| `ping 10.99.0.1` gets no reply | No address on the server / `tun0` is DOWN (section 1.2). Check `ip addr show tun0` on the server. |
+| `ping 10.99.0.1` works, `ping 1.1.1.1` does not | Missing `ip_forward=1`, MASQUERADE, or FORWARD rules on the server (section 1.3). |
+| IP works, names do not resolve | DNS: check `cat /etc/resolv.conf` inside the terminal (should be `PT_DNS`); port 53/UDP must not be blocked on the server. |
+| Slow / dropping connections | TCP-over-TCP: throughput suffers on packet loss – inherent to `ssh -w`. Lower the MTU: `ip -n <ns> link set tun10 mtu 1300`. |
