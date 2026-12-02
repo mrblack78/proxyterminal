@@ -178,6 +178,44 @@ sysctl net.ipv4.ip_forward        # = 1
 iptables -t nat -S POSTROUTING    # MASQUERADE rule for 10.99.0.2 present
 ```
 
+### 1.6. Regular user instead of root (recommended)
+
+The tunnel does not require logging in as root – a regular account works and lets you keep
+root logins over SSH disabled. The server is still **configured** as root (sections 1.0–1.5),
+only the **connecting** account changes.
+
+Section 1.2 with a regular user:
+
+```bash
+USER_SSH=jan                           # your regular login on the server
+ip tuntap add dev tun0 mode tun user "$USER_SSH"
+ip addr add 10.99.0.1 peer 10.99.0.2 dev tun0
+ip link set tun0 up
+
+ip -d link show tun0 | grep -o 'user [^ ]*'     # expect: user jan
+```
+
+Changes in the other steps:
+
+| Step | With a regular user |
+|---|---|
+| 1.0 key login | `ssh-copy-id jan@server` |
+| 1.1 sshd | `PermitRootLogin prohibit-password` is not needed – `PermitTunnel point-to-point` is enough. Check: `sshd -T -C user=jan,host=x,addr=127.0.0.1 \| grep -Ei 'permittunnel\|disableforwarding'` |
+| 1.4 systemd unit | `Environment=USER_SSH=jan` |
+| client | `./proxyterminal.sh --ssh-tun jan@server` |
+
+Important:
+
+- **`tun0` must exist before you connect.** When root connects, sshd creates a missing tun device
+  itself; for a regular user it only attaches to an existing one. Hence the systemd unit (1.4) is
+  required here – without it `tun0` disappears after a reboot and connections fail until you
+  repeat section 1.2.
+- Only the device owner can attach to it. For several people you can use a group instead
+  (`ip tuntap add dev tun0 mode tun group vpnusers`), but members then share one device and
+  cannot be connected at the same time. For simultaneous users create separate devices
+  (`tun1`, `tun2`, … with their own addresses, e.g. `10.99.1.1 peer 10.99.1.2`) and connect with
+  `--ssh-tun-remote N` plus matching `PT_TUN_LOCAL` / `PT_TUN_PEER`.
+
 ---
 
 ## 2. Client – automatic (`proxyterminal.sh --ssh-tun`)
